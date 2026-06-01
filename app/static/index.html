@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SDK 查阅整理助手</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <div class="product">SDK 查阅整理助手</div>
+      <h1>上传资料，生成 SDK 接入报告，并支持项目问答</h1>
+    </div>
+    <nav>
+      <a href="/docs" target="_blank" rel="noreferrer">API 文档</a>
+      <a href="/health" target="_blank" rel="noreferrer">健康检查</a>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <aside class="left-column">
+      <section class="panel upload-panel">
+        <div class="section-head">
+          <h2>资料上传</h2>
+          <span id="statusBadge" class="badge">待上传</span>
+        </div>
+
+        <form id="uploadForm">
+          <label class="dropzone" for="fileInput">
+            <input id="fileInput" name="files" type="file" multiple>
+            <span class="drop-title">选择 SDK 材料</span>
+            <span class="drop-meta">支持 PDF、ZIP、Markdown、HTML、TXT 和常见代码文件</span>
+          </label>
+
+          <div id="fileList" class="file-list"></div>
+
+          <label class="switch-row">
+            <input id="analyzeInput" type="checkbox" checked>
+            <span>上传后立即调用 AI 分析</span>
+          </label>
+
+          <button id="submitButton" class="primary" type="submit">开始处理</button>
+        </form>
+
+        <div class="progress">
+          <div class="progress-bar" id="progressBar"></div>
+        </div>
+        <p id="message" class="message">选择文件后开始处理。</p>
+      </section>
+
+      <section class="panel history-panel">
+        <div class="section-head">
+          <h2>历史项目</h2>
+          <button id="refreshProjects" class="small-button" type="button">刷新</button>
+        </div>
+        <div id="projectList" class="project-list"></div>
+      </section>
+    </aside>
+
+    <section class="panel result-panel">
+      <div class="section-head">
+        <h2>项目结果</h2>
+        <span id="projectId" class="project-id">暂无项目</span>
+      </div>
+
+      <div id="emptyState" class="empty-state">
+        <strong>还没有结果</strong>
+        <span>上传并处理后，这里会显示分析报告和问答入口。</span>
+      </div>
+
+      <div id="resultContent" class="result-content hidden">
+        <div class="summary-strip">
+          <div>
+            <span>SDK</span>
+            <strong id="sdkName"></strong>
+          </div>
+          <div>
+            <span>平台</span>
+            <strong id="platformName"></strong>
+          </div>
+          <div>
+            <span>资料</span>
+            <strong id="materialType"></strong>
+          </div>
+        </div>
+
+        <section class="qa-panel">
+          <h3>问 SDK</h3>
+          <div class="qa-env-grid">
+            <input id="qaLanguage" type="text" placeholder="开发语言/框架，例如 Python / C++ / Android">
+            <input id="qaHardware" type="text" placeholder="硬件型号，例如 RK3588 / Jetson Orin">
+            <input id="qaRuntime" type="text" placeholder="运行环境，例如 Ubuntu 22.04 / Windows">
+          </div>
+          <textarea id="qaExtra" rows="2" placeholder="补充环境，例如交叉编译、离线部署、GPU/摄像头/串口等限制"></textarea>
+          <div class="qa-question-row">
+            <textarea id="qaQuestion" rows="3" placeholder="输入你的问题，例如：这个 SDK 怎么初始化？需要哪些参数？"></textarea>
+            <button id="askButton" class="primary" type="button">提问</button>
+          </div>
+          <div id="qaAnswer" class="qa-answer hidden"></div>
+        </section>
+
+        <article class="report-section">
+          <h3>概览</h3>
+          <p id="summaryText"></p>
+        </article>
+
+        <article class="report-section">
+          <h3>安装步骤</h3>
+          <ol id="installationList"></ol>
+        </article>
+
+        <article class="report-section">
+          <h3>核心 API</h3>
+          <div id="apiList" class="api-list"></div>
+        </article>
+
+        <article class="report-section">
+          <h3>技术路线</h3>
+          <div id="techRouteList" class="roadmap-list"></div>
+        </article>
+
+        <article class="report-section">
+          <h3>开发路线</h3>
+          <div id="roadmapList" class="roadmap-list"></div>
+        </article>
+
+        <div class="actions">
+          <a id="markdownLink" class="secondary" href="#" target="_blank" rel="noreferrer">导出 Markdown</a>
+          <a id="htmlLink" class="secondary" href="#" target="_blank" rel="noreferrer">导出 HTML</a>
+          <a id="wordLink" class="secondary" href="#" target="_blank" rel="noreferrer">导出 Word</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

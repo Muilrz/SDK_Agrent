@@ -1,0 +1,23 @@
+# secrets
+.env
+
+# python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+
+# runtime data
+storage/
+
+# logs
+*.log
+uvicorn.*.log
+
+# editor
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
