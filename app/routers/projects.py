@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+﻿from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from app.schemas import AskRequest, AskResponse, ProjectMetadata, ProjectSummary
@@ -72,13 +72,19 @@ def ask_project(project_id: str, request: AskRequest) -> AskResponse:
 def analyze_project(project_id: str) -> ProjectMetadata:
     try:
         metadata = load_metadata(project_id)
-        metadata.status = "uploaded"
-        metadata.error = None
-        save_metadata(metadata)
-        start_processing_task(project_id, analyze=True)
+
+        def prepare() -> None:
+            metadata.status = "uploaded"
+            metadata.error = None
+            save_metadata(metadata)
+
+        if not start_processing_task(project_id, analyze=True, reuse_processed=True, prepare=prepare):
+            raise HTTPException(status_code=409, detail="该项目正在处理中，请勿重复启动。")
         return metadata
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         metadata = load_metadata(project_id)
         metadata.status = "failed"

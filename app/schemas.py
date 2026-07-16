@@ -18,6 +18,13 @@ class UploadedFileInfo(BaseModel):
     size: int
 
 
+class ProjectProgress(BaseModel):
+    stage: str = "uploaded"
+    message: str = "项目已创建。"
+    current: int = 0
+    total: int = 0
+
+
 class ProjectMetadata(BaseModel):
     project_id: str
     status: Literal["uploaded", "extracting", "analyzing", "completed", "failed"]
@@ -28,6 +35,7 @@ class ProjectMetadata(BaseModel):
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     processed_manifest_path: str | None = None
+    progress: ProjectProgress = Field(default_factory=ProjectProgress)
 
 
 class ProjectSummary(BaseModel):

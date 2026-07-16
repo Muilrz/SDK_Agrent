@@ -40,7 +40,8 @@
             <span>上传后立即调用 AI 分析</span>
           </label>
 
-          <button id="submitButton" class="primary" type="submit">开始处理</button>
+          <button id="submitButton" class="primary" type="submit">上传并创建新项目</button>
+          <p class="form-help">处理历史项目请先在列表中选中项目，再点击右侧“继续 AI 分析当前项目”。</p>
         </form>
 
         <div class="progress">
@@ -61,12 +62,15 @@
     <section class="panel result-panel">
       <div class="section-head">
         <h2>项目结果</h2>
-        <span id="projectId" class="project-id">暂无项目</span>
+        <div class="project-actions">
+          <button id="reanalyzeButton" class="small-button" type="button" disabled>继续 AI 分析当前项目</button>
+          <span id="projectId" class="project-id">暂无项目</span>
+        </div>
       </div>
 
       <div id="emptyState" class="empty-state">
         <strong>还没有结果</strong>
-        <span>上传并处理后，这里会显示分析报告和问答入口。</span>
+        <span>上传并处理后，这里会显示分析报告、处理统计和问答入口。</span>
       </div>
 
       <div id="resultContent" class="result-content hidden">
@@ -84,6 +88,18 @@
             <strong id="materialType"></strong>
           </div>
         </div>
+
+        <section id="preprocessPanel" class="preprocess-panel hidden">
+          <div class="section-head">
+            <h3>处理统计</h3>
+            <a id="manifestLink" class="secondary" href="#" target="_blank" rel="noreferrer">查看 manifest</a>
+          </div>
+          <div id="statsGrid" class="stats-grid"></div>
+          <details class="skipped-details">
+            <summary>跳过文件 <span id="skippedCount"></span></summary>
+            <div id="skippedList" class="skipped-list"></div>
+          </details>
+        </section>
 
         <section class="qa-panel">
           <h3>问 SDK</h3>

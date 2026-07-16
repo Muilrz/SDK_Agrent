@@ -1,6 +1,6 @@
-import json
+﻿import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.config import settings
@@ -59,7 +59,39 @@ def load_metadata(project_id: str) -> ProjectMetadata:
     path = metadata_path(project_id)
     if not path.exists():
         raise FileNotFoundError(f"Project not found: {project_id}")
-    return ProjectMetadata.model_validate(json.loads(path.read_text(encoding="utf-8")))
+
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    file_timestamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+    is_legacy = "created_at" not in raw or "updated_at" not in raw
+    raw.setdefault("created_at", file_timestamp)
+    raw.setdefault("updated_at", file_timestamp)
+
+    # Tasks run in process-local threads. An active status left on disk cannot
+    # be trusted forever after a restart or interrupted network call.
+    if raw.get("status") in {"uploaded", "extracting", "analyzing"} and (is_legacy or _is_stale_active_metadata(raw)):
+        raw["status"] = "failed"
+        raw["error"] = raw.get("error") or "历史处理任务已中断，请重新上传资料或重新分析。"
+        raw["progress"] = {
+            "stage": "failed",
+            "message": raw["error"],
+            "current": 0,
+            "total": 0,
+        }
+
+    return ProjectMetadata.model_validate(raw)
+
+
+def _is_stale_active_metadata(raw: dict) -> bool:
+    updated_at = raw.get("updated_at")
+    if not updated_at:
+        return True
+    try:
+        updated = datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - updated > timedelta(minutes=30)
 
 
 def list_project_summaries() -> list[ProjectSummary]:

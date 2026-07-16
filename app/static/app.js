@@ -1,4 +1,4 @@
-const form = document.querySelector("#uploadForm");
+﻿const form = document.querySelector("#uploadForm");
 const fileInput = document.querySelector("#fileInput");
 const analyzeInput = document.querySelector("#analyzeInput");
 const fileList = document.querySelector("#fileList");
@@ -13,14 +13,24 @@ const refreshProjects = document.querySelector("#refreshProjects");
 const projectList = document.querySelector("#projectList");
 const askButton = document.querySelector("#askButton");
 const qaAnswer = document.querySelector("#qaAnswer");
+const preprocessPanel = document.querySelector("#preprocessPanel");
+const reanalyzeButton = document.querySelector("#reanalyzeButton");
+const statsGrid = document.querySelector("#statsGrid");
+const skippedCount = document.querySelector("#skippedCount");
+const skippedList = document.querySelector("#skippedList");
+const manifestLink = document.querySelector("#manifestLink");
 
 let pollTimer = null;
 let currentProjectId = null;
+let currentContentMode = null;
+let loadedManifestProjectId = null;
+let manifestRequestProjectId = null;
 
 fileInput.addEventListener("change", renderFileList);
 form.addEventListener("submit", handleUpload);
 refreshProjects.addEventListener("click", loadProjects);
 askButton.addEventListener("click", askQuestion);
+reanalyzeButton.addEventListener("click", reanalyzeCurrentProject);
 loadProjects();
 
 function renderFileList() {
@@ -41,25 +51,24 @@ async function handleUpload(event) {
   }
 
   const formData = new FormData();
-  for (const file of fileInput.files) {
-    formData.append("files", file);
-  }
+  for (const file of fileInput.files) formData.append("files", file);
 
   setBusy(true);
   setMessage("项目已创建，正在上传资料。", "busy");
-  setProgress("uploaded");
+  setProgressByStage("uploaded", 0, 0);
 
   try {
     const analyze = analyzeInput.checked ? "true" : "false";
     const response = await fetch(`/api/projects/upload?analyze=${analyze}`, { method: "POST", body: formData });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "处理失败");
-
     renderProject(data);
     await loadProjects();
     startPolling(data.project_id);
+    fileInput.value = "";
+    renderFileList();
   } catch (error) {
-    setProgress("failed");
+    setProgressByStage("failed", 1, 1);
     setMessage(error.message, "error");
   } finally {
     setBusy(false);
@@ -70,34 +79,76 @@ async function loadProjects() {
   try {
     const response = await fetch("/api/projects");
     const projects = await response.json();
-    projectList.innerHTML = "";
     if (!projects.length) {
-      projectList.innerHTML = `<div class="empty-mini">暂无历史项目</div>`;
+      projectList.replaceChildren(createEmptyMini("暂无历史项目"));
       return;
     }
+
+    const existing = new Map(
+      [...projectList.querySelectorAll(".project-item")].map((item) => [item.dataset.projectId, item]),
+    );
+    for (const placeholder of projectList.querySelectorAll(".empty-mini")) placeholder.remove();
+    const fragment = document.createDocumentFragment();
     for (const project of projects) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "project-item";
-      const title = project.sdk_name || project.file_names[0] || project.project_id;
-      button.innerHTML = `
-        <strong>${escapeHtml(title)}</strong>
-        <span>${escapeHtml(statusLabel(project.status))} · ${project.file_count} 个文件 · ${project.chunk_count} 个片段</span>
-        <span>${formatDate(project.updated_at)}</span>
-      `;
-      button.addEventListener("click", async () => {
-        try {
-          const loaded = await fetchProject(project.project_id);
-          if (isActiveStatus(loaded.status)) startPolling(loaded.project_id);
-        } catch (error) {
-          setMessage(error.message, "error");
-        }
-      });
-      projectList.appendChild(button);
+      const button = existing.get(project.project_id) || createProjectButton(project.project_id);
+      updateProjectButton(button, project);
+      existing.delete(project.project_id);
+      fragment.appendChild(button);
     }
-  } catch (error) {
-    projectList.innerHTML = `<div class="empty-mini">历史项目加载失败</div>`;
+
+    for (const stale of existing.values()) stale.remove();
+    projectList.appendChild(fragment);
+  } catch {
+    if (!projectList.children.length) {
+      projectList.replaceChildren(createEmptyMini("历史项目加载失败"));
+    }
   }
+}
+
+function createProjectButton(projectId) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "project-item";
+  button.dataset.projectId = projectId;
+  button.innerHTML = "<strong></strong><span></span><span></span>";
+  button.addEventListener("click", async () => {
+    try {
+      const loaded = await fetchProject(projectId);
+      if (isActiveStatus(loaded.status)) startPolling(loaded.project_id);
+    } catch (error) {
+      setMessage(error.message, "error");
+    }
+  });
+  return button;
+}
+
+function updateProjectButton(button, project) {
+  const title = project.sdk_name
+    || project.file_names?.[0]
+    || project.uploaded_files?.[0]?.file_name
+    || project.project_id;
+  const fileCount = project.file_count ?? project.uploaded_files?.length ?? 0;
+  const chunkCount = project.chunk_count ?? project.extracted_chunks?.length ?? 0;
+  const fields = button.children;
+  fields[0].textContent = title;
+  fields[1].textContent = `${statusLabel(project.status)} · ${fileCount} 个文件 · ${chunkCount} 个片段`;
+  fields[2].textContent = formatDate(project.updated_at);
+}
+
+function updateHistoryProject(project) {
+  const button = projectList.querySelector(`[data-project-id="${CSS.escape(project.project_id)}"]`);
+  if (button) {
+    updateProjectButton(button, project);
+  } else {
+    loadProjects();
+  }
+}
+
+function createEmptyMini(text) {
+  const empty = document.createElement("div");
+  empty.className = "empty-mini";
+  empty.textContent = text;
+  return empty;
 }
 
 async function fetchProject(projectId) {
@@ -113,13 +164,13 @@ function startPolling(projectId) {
   pollTimer = window.setInterval(async () => {
     try {
       const project = await fetchProject(projectId);
-      await loadProjects();
+      updateHistoryProject(project);
       if (!isActiveStatus(project.status)) stopPolling();
     } catch (error) {
       stopPolling();
       setMessage(error.message, "error");
     }
-  }, 1800);
+  }, 1200);
 }
 
 function stopPolling() {
@@ -130,16 +181,36 @@ function stopPolling() {
 }
 
 function renderProject(project) {
+  const projectChanged = currentProjectId !== project.project_id;
+  if (projectChanged) {
+    currentContentMode = null;
+    loadedManifestProjectId = null;
+    manifestRequestProjectId = null;
+    preprocessPanel.classList.add("hidden");
+  }
+
   currentProjectId = project.project_id;
   projectIdLabel.textContent = project.project_id;
-  setProgress(project.status);
-  setMessage(project.error || statusMessage(project.status), stateForStatus(project.status));
+  reanalyzeButton.disabled = false;
+  renderProgress(project);
 
   if (!project.analysis) {
-    emptyState.classList.remove("hidden");
-    resultContent.classList.add("hidden");
-    emptyState.querySelector("strong").textContent = statusLabel(project.status);
-    emptyState.querySelector("span").textContent = project.error || statusMessage(project.status);
+    const hasProcessedResult = Boolean(project.processed_manifest_path || project.status === "completed");
+    if (hasProcessedResult) {
+      emptyState.classList.add("hidden");
+      resultContent.classList.remove("hidden");
+      if (currentContentMode !== "preprocessed") {
+        renderEmptyAnalysis();
+        currentContentMode = "preprocessed";
+      }
+      loadManifest(project.project_id);
+    } else {
+      emptyState.classList.remove("hidden");
+      resultContent.classList.add("hidden");
+      emptyState.querySelector("strong").textContent = statusLabel(project.status);
+      emptyState.querySelector("span").textContent = project.error || progressMessage(project) || statusMessage(project.status);
+      currentContentMode = "empty";
+    }
     return;
   }
 
@@ -147,15 +218,107 @@ function renderProject(project) {
   emptyState.classList.add("hidden");
   resultContent.classList.remove("hidden");
 
-  setText("#sdkName", analysis.sdk_name || "未识别");
-  setText("#platformName", analysis.language_or_platform || "未识别");
-  setText("#materialType", analysis.material_type || "未识别");
-  setText("#summaryText", analysis.summary || "");
-  renderInstallation(analysis.installation || []);
-  renderApis(analysis.core_apis || []);
-  renderRoadmap("#techRouteList", analysis.technical_route || [], "layer", "recommendation", "implementation_steps", "reasoning");
-  renderRoadmap("#roadmapList", analysis.development_roadmap || [], "phase", "goal", "tasks");
-  setExportLinks(project.project_id);
+  if (currentContentMode !== "analysis") {
+    setText("#sdkName", analysis.sdk_name || "未识别");
+    setText("#platformName", analysis.language_or_platform || "未识别");
+    setText("#materialType", analysis.material_type || "未识别");
+    setText("#summaryText", analysis.summary || "");
+    renderInstallation(analysis.installation || []);
+    renderApis(analysis.core_apis || []);
+    renderRoadmap("#techRouteList", analysis.technical_route || [], "layer", "recommendation", "implementation_steps", "reasoning");
+    renderRoadmap("#roadmapList", analysis.development_roadmap || [], "phase", "goal", "tasks");
+    setExportLinks(project.project_id);
+    currentContentMode = "analysis";
+  }
+  loadManifest(project.project_id);
+}
+
+function renderProgress(project) {
+  const progress = project.progress || {};
+  const stage = progress.stage || project.status;
+  const current = Number(progress.current || 0);
+  const total = Number(progress.total || 0);
+  setProgressByStage(stage, current, total);
+  setMessage(progressMessage(project) || statusMessage(project.status), stateForStatus(project.status));
+}
+
+function progressMessage(project) {
+  const progress = project.progress || {};
+  const base = project.error || progress.message;
+  if (!base) return "";
+  if (progress.total && progress.total > 0) {
+    return `${base}（${progress.current || 0}/${progress.total}）`;
+  }
+  return base;
+}
+
+function renderEmptyAnalysis() {
+  emptyState.classList.add("hidden");
+  setText("#sdkName", "未分析");
+  setText("#platformName", "未分析");
+  setText("#materialType", "已预处理");
+  setText("#summaryText", "当前项目已完成预处理，但尚未生成分析报告。可以查看处理统计，或重新上传时勾选 AI 分析。");
+  renderInstallation([]);
+  renderApis([]);
+  renderRoadmap("#techRouteList", [], "layer", "recommendation", "implementation_steps", "reasoning");
+  renderRoadmap("#roadmapList", [], "phase", "goal", "tasks");
+}
+
+async function loadManifest(projectId) {
+  if (loadedManifestProjectId === projectId || manifestRequestProjectId === projectId) return;
+  manifestRequestProjectId = projectId;
+  try {
+    const response = await fetch(`/api/projects/${projectId}/processed/manifest`);
+    if (!response.ok) return;
+    const manifest = await response.json();
+    if (currentProjectId !== projectId) return;
+    renderManifest(projectId, manifest);
+    loadedManifestProjectId = projectId;
+  } catch {
+    // The manifest may not exist yet while preprocessing is still running.
+  } finally {
+    if (manifestRequestProjectId === projectId) manifestRequestProjectId = null;
+  }
+}
+
+function renderManifest(projectId, manifest) {
+  const stats = manifest.preprocess_stats || {};
+  const chunks = manifest.chunks || {};
+  const types = chunks.types || {};
+  preprocessPanel.classList.remove("hidden");
+  manifestLink.href = `/api/projects/${projectId}/processed/manifest`;
+
+  const cards = [
+    ["处理文件", stats.processed_file_count],
+    ["跳过文件", stats.skipped_file_count],
+    ["ZIP 内文件", stats.zip_seen_files],
+    ["已解压", stats.zip_extracted_files],
+    ["解压大小", `${stats.zip_extracted_mb || 0} MB`],
+    ["代码文件", stats.code_file_count],
+    ["代码字符", stats.total_code_chars],
+    ["Chunk 总数", chunks.count],
+    ["正文 Chunk", types.markdown_section || 0],
+    ["代码 Chunk", types.code_symbol || 0],
+    ["表格 Chunk", types.table || 0],
+  ];
+
+  statsGrid.innerHTML = cards
+    .map(([label, value]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value ?? 0)}</strong></div>`)
+    .join("");
+
+  const skipped = manifest.skipped_files || [];
+  skippedCount.textContent = skipped.length ? `(${skipped.length})` : "(0)";
+  if (!skipped.length) {
+    skippedList.innerHTML = `<div class="empty-mini">没有跳过文件</div>`;
+    return;
+  }
+  skippedList.innerHTML = skipped
+    .slice(0, 50)
+    .map((item) => `<div class="skipped-item"><strong>${escapeHtml(item.source_file)}</strong><span>${escapeHtml(item.reason)}</span></div>`)
+    .join("");
+  if (skipped.length > 50) {
+    skippedList.innerHTML += `<div class="empty-mini">仅显示前 50 条，其余请查看 manifest。</div>`;
+  }
 }
 
 async function askQuestion() {
@@ -197,6 +360,28 @@ async function askQuestion() {
   } finally {
     askButton.disabled = false;
     askButton.textContent = "提问";
+  }
+}
+
+async function reanalyzeCurrentProject() {
+  if (!currentProjectId) {
+    setMessage("请先从历史项目中选择一个项目。", "error");
+    return;
+  }
+
+  reanalyzeButton.disabled = true;
+  setMessage("正在基于现有切块继续 AI 分析当前项目。", "busy");
+
+  try {
+    const response = await fetch(`/api/projects/${currentProjectId}/analyze`, { method: "POST" });
+    const project = await response.json();
+    if (!response.ok) throw new Error(project.detail || "继续 AI 分析启动失败");
+    renderProject(project);
+    updateHistoryProject(project);
+    startPolling(project.project_id);
+  } catch (error) {
+    setMessage(error.message, "error");
+    reanalyzeButton.disabled = false;
   }
 }
 
@@ -254,7 +439,7 @@ function markdownLite(text) {
 
 function setBusy(isBusy) {
   submitButton.disabled = isBusy;
-  submitButton.textContent = isBusy ? "处理中..." : "开始处理";
+  submitButton.textContent = isBusy ? "上传中..." : "上传并创建新项目";
 }
 
 function setMessage(text, state) {
@@ -263,9 +448,22 @@ function setMessage(text, state) {
   statusBadge.textContent = state === "busy" ? "处理中" : state === "done" ? "已完成" : state === "error" ? "出错" : "待上传";
 }
 
-function setProgress(status) {
-  const widths = { uploaded: "18%", extracting: "45%", analyzing: "72%", completed: "100%", failed: "100%" };
-  progressBar.style.width = widths[status] || "0";
+function setProgressByStage(stage, current, total) {
+  if (total && total > 0) {
+    progressBar.style.width = `${Math.max(5, Math.min(100, Math.round((current / total) * 100)))}%`;
+    return;
+  }
+  const widths = {
+    uploaded: "10%",
+    preprocessing: "25%",
+    chunking: "42%",
+    embedding: "62%",
+    retrieving: "76%",
+    generating_report: "88%",
+    completed: "100%",
+    failed: "100%",
+  };
+  progressBar.style.width = widths[stage] || "0";
 }
 
 function isActiveStatus(status) {
@@ -273,14 +471,14 @@ function isActiveStatus(status) {
 }
 
 function statusLabel(status) {
-  return { uploaded: "已创建", extracting: "提取中", analyzing: "分析中", completed: "已完成", failed: "失败" }[status] || status;
+  return { uploaded: "已创建", extracting: "处理中", analyzing: "分析中", completed: "已完成", failed: "失败" }[status] || status;
 }
 
 function statusMessage(status) {
   return {
     uploaded: "项目已创建，等待后台任务开始。",
-    extracting: "正在识别文件类型并提取文本。",
-    analyzing: "正在调用 AI 分析 SDK 材料。",
+    extracting: "正在预处理、切块或构建中间产物。",
+    analyzing: "正在构建 RAG 索引或生成分析报告。",
     completed: "处理完成，可以查看结果、导出报告或向 SDK 提问。",
     failed: "处理失败，请查看错误信息。",
   }[status] || status;

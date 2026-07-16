@@ -19,7 +19,27 @@ from app.services.file_detector import detect_content_type
 from app.services.storage import processed_dir
 
 
-IGNORED_DIRS = {".git", ".svn", ".hg", "node_modules", "dist", "build", ".venv", "venv", "__pycache__"}
+IGNORED_DIRS = {
+    ".git",
+    ".svn",
+    ".hg",
+    "node_modules",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "third_party",
+    "third-party",
+    "vendor",
+    "external",
+    "externals",
+    "deps",
+    "dependency",
+    "dependencies",
+    ".idea",
+    ".vscode",
+}
 IGNORED_SUFFIXES = {".exe", ".dll", ".so", ".dylib", ".bin", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico"}
 CODE_SUFFIXES = {".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".kt", ".swift", ".go", ".rs", ".php", ".rb", ".cs", ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp"}
 MARKDOWN_SUFFIXES = {".md", ".markdown", ".rst"}
@@ -35,6 +55,12 @@ class PreprocessContext:
     extracted_dir: Path
     doc_index: int = 0
     table_index: int = 0
+    processed_file_count: int = 0
+    code_file_count: int = 0
+    total_code_chars: int = 0
+    zip_seen_files: int = 0
+    zip_extracted_files: int = 0
+    zip_extracted_bytes: int = 0
     documents: list[dict[str, Any]] = field(default_factory=list)
     tables: list[dict[str, Any]] = field(default_factory=list)
     skipped_files: list[dict[str, str]] = field(default_factory=list)
@@ -60,6 +86,23 @@ def preprocess_uploaded_files(project_id: str, uploaded_files: list[UploadedFile
         "documents": context.documents,
         "tables": context.tables,
         "skipped_files": context.skipped_files,
+        "preprocess_stats": {
+            "processed_file_count": context.processed_file_count,
+            "code_file_count": context.code_file_count,
+            "total_code_chars": context.total_code_chars,
+            "zip_seen_files": context.zip_seen_files,
+            "zip_extracted_files": context.zip_extracted_files,
+            "zip_extracted_mb": round(context.zip_extracted_bytes / 1024 / 1024, 2),
+            "skipped_file_count": len(context.skipped_files),
+            "limits": {
+                "max_zip_files": settings.max_zip_files,
+                "max_zip_total_mb": settings.max_zip_total_mb,
+                "max_processed_files": settings.max_processed_files,
+                "max_single_file_mb": settings.max_single_file_mb,
+                "max_code_files": settings.max_code_files,
+                "max_total_code_chars": settings.max_total_code_chars,
+            },
+        },
     }
     chunk_records, chunks = build_chunks(context.root, manifest)
     manifest["chunks"] = {
@@ -81,11 +124,22 @@ def _chunk_type_counts(chunk_records: list[dict[str, Any]]) -> dict[str, int]:
 
 def process_file(context: PreprocessContext, path: Path, source_file: str, content_type: str | None = None) -> None:
     if _should_ignore(path):
-        context.skipped_files.append({"source_file": source_file, "reason": "ignored file or directory"})
+        _skip(context, source_file, "ignored file or directory")
+        return
+    if not path.exists() or not path.is_file():
+        _skip(context, source_file, "not a regular file")
         return
 
-    actual_type = detect_content_type(path, content_type)
     suffix = path.suffix.lower()
+    if suffix != ".zip":
+        if context.processed_file_count >= settings.max_processed_files:
+            _skip(context, source_file, f"processed file budget exceeded: {settings.max_processed_files}")
+            return
+        if path.stat().st_size > settings.max_single_file_mb * 1024 * 1024:
+            _skip(context, source_file, f"single file size exceeds {settings.max_single_file_mb} MB")
+            return
+
+    actual_type = detect_content_type(path, content_type)
 
     if actual_type == "application/zip" or suffix == ".zip":
         _process_zip(context, path, source_file)
@@ -100,7 +154,7 @@ def process_file(context: PreprocessContext, path: Path, source_file: str, conte
     elif actual_type.startswith("text/") or suffix in TEXT_SUFFIXES:
         _process_text(context, path, source_file, actual_type)
     else:
-        context.skipped_files.append({"source_file": source_file, "reason": f"unsupported type: {actual_type}"})
+        _skip(context, source_file, f"unsupported type: {actual_type}")
 
 
 def chunks_from_processed_markdown(context: PreprocessContext) -> list[SourceChunk]:
@@ -149,18 +203,39 @@ def _process_zip(context: PreprocessContext, path: Path, source_file: str) -> No
     extract_root.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(path) as zip_file:
-        for member in zip_file.infolist():
+        members = sorted(
+            [member for member in zip_file.infolist() if not member.is_dir()],
+            key=lambda member: _file_priority(member.filename),
+        )
+        for member in members:
+            context.zip_seen_files += 1
             if member.is_dir():
                 continue
             member_path = Path(member.filename)
             if any(part in IGNORED_DIRS for part in member_path.parts):
+                _skip(context, f"{source_file}/{member.filename}", "ignored zip member directory")
+                continue
+            if member.filename.startswith("/") or ".." in member_path.parts:
+                _skip(context, f"{source_file}/{member.filename}", "unsafe zip member path")
+                continue
+            if context.zip_extracted_files >= settings.max_zip_files:
+                _skip(context, f"{source_file}/{member.filename}", f"zip file budget exceeded: {settings.max_zip_files}")
+                continue
+            if context.zip_extracted_bytes + member.file_size > settings.max_zip_total_mb * 1024 * 1024:
+                _skip(context, f"{source_file}/{member.filename}", f"zip extracted size budget exceeds {settings.max_zip_total_mb} MB")
+                continue
+            if Path(member.filename).suffix.lower() in IGNORED_SUFFIXES:
+                _skip(context, f"{source_file}/{member.filename}", "ignored binary or image suffix")
                 continue
             target = (extract_root / member.filename).resolve()
             if not str(target).startswith(str(extract_root.resolve())):
+                _skip(context, f"{source_file}/{member.filename}", "zip slip path rejected")
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             with zip_file.open(member) as src, target.open("wb") as dst:
                 shutil.copyfileobj(src, dst)
+            context.zip_extracted_files += 1
+            context.zip_extracted_bytes += member.file_size
 
     for child in sorted(extract_root.rglob("*"), key=lambda item: _file_priority(item.relative_to(extract_root).as_posix())):
         if child.is_file():
@@ -169,6 +244,7 @@ def _process_zip(context: PreprocessContext, path: Path, source_file: str) -> No
 
 
 def _process_pdf(context: PreprocessContext, path: Path, source_file: str) -> None:
+    _mark_processed(context)
     if settings.mineru_command:
         markdown = _run_mineru(path)
     else:
@@ -177,6 +253,7 @@ def _process_pdf(context: PreprocessContext, path: Path, source_file: str) -> No
 
 
 def _process_html(context: PreprocessContext, path: Path, source_file: str) -> None:
+    _mark_processed(context)
     html = path.read_text(encoding="utf-8", errors="ignore")
     soup = BeautifulSoup(html, "html.parser")
     for element in soup(["script", "style", "noscript", "nav", "footer", "aside"]):
@@ -186,11 +263,13 @@ def _process_html(context: PreprocessContext, path: Path, source_file: str) -> N
 
 
 def _process_markdown(context: PreprocessContext, path: Path, source_file: str, source_type: str) -> None:
+    _mark_processed(context)
     markdown = path.read_text(encoding="utf-8", errors="ignore")
     _save_markdown_document(context, source_file, source_type, _normalize_markdown(markdown))
 
 
 def _process_text(context: PreprocessContext, path: Path, source_file: str, source_type: str) -> None:
+    _mark_processed(context)
     text = path.read_text(encoding="utf-8", errors="ignore")
     title = Path(source_file).name
     markdown = f"# {title}\n\n```text\n{text.strip()}\n```\n"
@@ -198,7 +277,16 @@ def _process_text(context: PreprocessContext, path: Path, source_file: str, sour
 
 
 def _process_code(context: PreprocessContext, path: Path, source_file: str) -> None:
+    if context.code_file_count >= settings.max_code_files:
+        _skip(context, source_file, f"code file budget exceeded: {settings.max_code_files}")
+        return
     code = path.read_text(encoding="utf-8", errors="ignore")
+    if context.total_code_chars + len(code) > settings.max_total_code_chars:
+        _skip(context, source_file, f"total code character budget exceeds {settings.max_total_code_chars}")
+        return
+    context.code_file_count += 1
+    context.total_code_chars += len(code)
+    _mark_processed(context)
     language = _language_for_suffix(path.suffix.lower())
     symbols = _extract_code_symbols(code, path.suffix.lower())
 
@@ -206,12 +294,12 @@ def _process_code(context: PreprocessContext, path: Path, source_file: str) -> N
     includes = _extract_imports(code)
     if includes:
         lines.extend(["## Imports / Includes", ""])
-        lines.extend(f"- `{item}`" for item in includes[:80])
+        lines.extend(f"- `{item}`" for item in includes[:40])
         lines.append("")
 
     if symbols:
         lines.extend(["## Public Symbols", ""])
-        for symbol in symbols:
+        for symbol in symbols[:80]:
             lines.append(f"### {symbol['kind']} {symbol['name']}")
             lines.append("")
             lines.append(f"- Signature: `{symbol['signature']}`")
@@ -398,7 +486,7 @@ def _extract_code_symbols(code: str, suffix: str) -> list[dict[str, Any]]:
             signature = match.group(0).strip().rstrip("{").strip()
             line = code[: match.start()].count("\n") + 1
             symbols.append({"kind": kind, "name": name, "signature": signature, "line": line, "comment": _nearest_comment(code, match.start())})
-    return sorted(symbols, key=lambda item: item["line"])[:120]
+    return sorted(symbols, key=lambda item: item["line"])[:100]
 
 
 def _extract_imports(code: str) -> list[str]:
@@ -484,8 +572,17 @@ def _table_refs(text: str) -> list[str]:
     return re.findall(r"\[TABLE_REF:(table_\d+)\]", text)
 
 
+def _skip(context: PreprocessContext, source_file: str, reason: str) -> None:
+    context.skipped_files.append({"source_file": source_file, "reason": reason})
+
+
+def _mark_processed(context: PreprocessContext) -> None:
+    context.processed_file_count += 1
+
+
 def _should_ignore(path: Path) -> bool:
-    return path.suffix.lower() in IGNORED_SUFFIXES or any(part in IGNORED_DIRS for part in path.parts)
+    parts = {part.lower() for part in path.parts}
+    return path.suffix.lower() in IGNORED_SUFFIXES or bool(parts & IGNORED_DIRS)
 
 
 def _safe_stem(value: str) -> str:
@@ -494,13 +591,22 @@ def _safe_stem(value: str) -> str:
 
 def _file_priority(relative_path: str) -> tuple[int, str]:
     lower = relative_path.lower()
+    parts = set(Path(lower).parts)
+    if parts & IGNORED_DIRS:
+        return (99, lower)
     if "readme" in lower:
         return (0, lower)
     if lower.startswith("docs/") or "/docs/" in lower:
         return (1, lower)
     if lower.startswith("examples/") or lower.startswith("samples/") or "/examples/" in lower or "/samples/" in lower:
         return (2, lower)
-    return (3, lower)
+    if lower.startswith("include/") or "/include/" in lower or lower.startswith("inc/") or "/inc/" in lower:
+        return (3, lower)
+    if lower.startswith("src/") or "/src/" in lower:
+        return (4, lower)
+    if lower.startswith("test/") or "/test/" in lower or lower.startswith("tests/") or "/tests/" in lower:
+        return (8, lower)
+    return (6, lower)
 
 
 def _language_for_suffix(suffix: str) -> str:

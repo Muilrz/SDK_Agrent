@@ -1,11 +1,15 @@
 import json
 import math
+import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from openai import OpenAI
 
 from app.config import settings
+
+
+ProgressCallback = Callable[[int, int, str], None]
 
 
 TASK_QUERIES = {
@@ -17,7 +21,7 @@ TASK_QUERIES = {
 }
 
 
-def build_embedding_index(root: Path, chunks: list[dict[str, Any]]) -> dict[str, Any]:
+def build_embedding_index(root: Path, chunks: list[dict[str, Any]], progress_callback: ProgressCallback | None = None) -> dict[str, Any]:
     rag_dir = root / "rag"
     rag_dir.mkdir(parents=True, exist_ok=True)
     index_path = rag_dir / "index.jsonl"
@@ -27,8 +31,17 @@ def build_embedding_index(root: Path, chunks: list[dict[str, Any]]) -> dict[str,
 
     client = OpenAI(api_key=settings.openai_api_key)
     records: list[dict[str, Any]] = []
+    total = len(chunks)
+    batches = _batches(chunks, size=64)
+    batch_count = len(batches)
 
-    for batch in _batches(chunks, size=64):
+    for batch_index, batch in enumerate(batches, start=1):
+        if progress_callback:
+            progress_callback(
+                len(records),
+                total,
+                f"正在为 {total} 个 chunk 创建向量索引：请求第 {batch_index}/{batch_count} 批。",
+            )
         inputs = [_embedding_input(record) for record in batch]
         response = client.embeddings.create(model=settings.embedding_model, input=inputs)
         for record, item in zip(batch, response.data):
@@ -47,6 +60,12 @@ def build_embedding_index(root: Path, chunks: list[dict[str, Any]]) -> dict[str,
                 "embedding": item.embedding,
             }
             records.append(indexed)
+        if progress_callback:
+            progress_callback(
+                len(records),
+                total,
+                f"正在为 {total} 个 chunk 创建向量索引：已完成第 {batch_index}/{batch_count} 批。",
+            )
 
     index_path.write_text(
         "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + ("\n" if records else ""),
@@ -57,6 +76,57 @@ def build_embedding_index(root: Path, chunks: list[dict[str, Any]]) -> dict[str,
         "count": len(records),
         "embedding_model": settings.embedding_model,
     }
+
+
+def reusable_embedding_index(root: Path, chunks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    index_path = root / "rag" / "index.jsonl"
+    if not index_path.exists():
+        source_path = _find_matching_project_index(root, chunks)
+        if not source_path:
+            return None
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source_path, index_path)
+
+    index_records = load_index(root)
+    if len(index_records) != len(chunks):
+        return None
+
+    chunk_ids = [record.get("chunk_id") for record in chunks]
+    index_chunk_ids = [record.get("chunk_id") for record in index_records]
+    if chunk_ids != index_chunk_ids:
+        return None
+
+    chunk_texts = [record.get("text", "") for record in chunks]
+    index_texts = [record.get("text", "") for record in index_records]
+    if chunk_texts != index_texts:
+        return None
+
+    return {
+        "jsonl_path": "rag/index.jsonl",
+        "count": len(index_records),
+        "embedding_model": settings.embedding_model,
+        "reused": True,
+    }
+
+
+def _find_matching_project_index(root: Path, chunks: list[dict[str, Any]]) -> Path | None:
+    projects_root = root.parent.parent
+    if not projects_root.exists():
+        return None
+
+    chunk_texts = [record.get("text", "") for record in chunks]
+    for candidate in projects_root.glob("*/processed/rag/index.jsonl"):
+        if candidate == root / "rag" / "index.jsonl":
+            continue
+        try:
+            records = [json.loads(line) for line in candidate.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except Exception:
+            continue
+        if len(records) != len(chunks):
+            continue
+        if [record.get("text", "") for record in records] == chunk_texts:
+            return candidate
+    return None
 
 
 def ensure_embedding_index(root: Path) -> dict[str, Any]:
